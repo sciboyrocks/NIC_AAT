@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Step-by-step: Social Spider vs Harmony Search</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,"Segoe UI",Calibri,sans-serif;background:#f2f4f7;color:#1f2933}
+header{background:#1f2933;color:#fff;padding:14px 24px;display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+header h1{font-size:19px;margin:0 auto 0 0;font-weight:600}
+.tab,.btn{background:#324150;color:#fff;border:0;border-radius:6px;padding:8px 14px;font-size:14px;cursor:pointer}
+.tab.on{background:#e4572e}
+.btn:hover,.tab:hover{filter:brightness(1.2)}
+#seedlabel{font-size:13px;color:#9aa8b8}
+main{display:grid;grid-template-columns:560px 1fr;gap:20px;padding:20px;max-width:1280px;margin:auto}
+.panel{background:#fff;border-radius:10px;padding:18px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+canvas{width:520px;height:520px;display:block;margin:auto;border-radius:6px}
+.legend{font-size:13px;display:flex;gap:14px;justify-content:center;margin-top:10px;color:#5f6b7a;flex-wrap:wrap}
+.controls{display:flex;gap:8px;align-items:center;justify-content:center;margin-top:12px;flex-wrap:wrap}
+.controls .btn{background:#e4e8ee;color:#1f2933}
+.controls .btn:hover{background:#d3d9e1}
+#progress{width:100%;margin-top:12px}
+#counter{text-align:center;margin-top:8px;color:#5f6b7a;font-size:14px}
+.phase{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:#e4572e;font-weight:700}
+h2{margin:4px 0 8px;font-size:22px}
+#desc{font-size:15px;line-height:1.5;min-height:66px;margin:0 0 6px}
+pre{background:#1f2933;color:#c9d3dd;padding:10px 0;border-radius:8px;font-size:13px;line-height:1.5;margin:12px 0;font-family:ui-monospace,Menlo,monospace;overflow:auto}
+.ln{display:block;padding:1px 12px}
+.ln.hl{background:#e4572e;color:#fff;font-weight:600}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{border-bottom:1px solid #e5e8ec;padding:6px 8px;text-align:left}
+th{background:#f2f4f7;font-weight:600;width:55%}
+.mono{font-family:ui-monospace,Menlo,monospace}
+.key{font-size:12px;color:#8a95a3;margin-top:10px}
+.speedrow{display:flex;align-items:center;gap:10px;justify-content:center;margin-top:12px;font-size:14px;color:#324150}
+.speedrow input{width:260px;accent-color:#e4572e}
+#speedval{min-width:110px;color:#1f2933}
+</style>
+</head>
+<body>
+<header>
+  <h1>Step-by-step simulation</h1>
+  <button class="tab on" id="tab-sso">Social Spider (SSO)</button>
+  <button class="tab" id="tab-hs">Harmony Search (HS)</button>
+  <span id="seedlabel"></span>
+  <button class="btn" id="newseed">New seed</button>
+</header>
+<main>
+  <section class="panel">
+    <canvas id="cv" width="520" height="520"></canvas>
+    <div class="legend">
+      <span>● female / harmony</span><span>■ male spider</span><span>◌ old position</span>
+      <span>● white ring = candidate</span><span>★ best found</span>
+    </div>
+    <input type="range" id="progress" min="0" value="0">
+    <div class="controls">
+      <button class="btn" id="first">⏮</button>
+      <button class="btn" id="prev">◀ Back</button>
+      <button class="btn" id="play">▶ Play</button>
+      <button class="btn" id="next">Forward ▶</button>
+      <button class="btn" id="last">⏭</button>
+    </div>
+    <div class="speedrow">
+      <span>Slow</span>
+      <input type="range" id="speed" min="1" max="10" value="5" aria-label="Playback speed">
+      <span>Fast</span>
+      <span id="speedval" class="mono">1.0×</span>
+    </div>
+    <div id="counter"></div>
+    <div class="key">Keys: ← → step, Space play/pause. Background: Rastrigin landscape (dark = low error).</div>
+  </section>
+  <section class="panel">
+    <div class="phase" id="phase"></div>
+    <h2 id="title"></h2>
+    <p id="desc"></p>
+    <pre id="code"></pre>
+    <table id="vars"></table>
+  </section>
+</main>
+
+<script>
+/*ENGINE*/
+const WORLD = 5.12, SPAN = 2 * WORLD, NW = 520;
+const clip = v => Math.max(-WORLD, Math.min(WORLD, v));
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const fRas = (x, y) => 20 + x * x - 10 * Math.cos(2 * Math.PI * x) + y * y - 10 * Math.cos(2 * Math.PI * y);
+function rng(seed) {                       // mulberry32: reproducible random numbers
+  let a = seed >>> 0;
+  return () => {
+    a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+const argmin = a => a.reduce((b, v, i) => v < a[b] ? i : b, 0);
+const argmax = a => a.reduce((b, v, i) => v > a[b] ? i : b, 0);
+const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : 0; };
+const f3 = v => Number(v).toFixed(3);
+function mk(o) {
+  return Object.assign({ agents: [], female: null, best: null, ghost: null, arrows: [], cand: null,
+    hl: null, weights: null, code: 0, phase: '', title: '', desc: '', vars: [] }, o);
+}
+
+// ---------- Social Spider Optimization: one frame per visible action ----------
+function buildSSO(seed, iters) {
+  const R = rng(seed), n = 30, frames = [];
+  let X = Array.from({ length: n }, () => [-WORLD + R() * SPAN, -WORLD + R() * SPAN]);
+  let F = X.map(p => fRas(p[0], p[1]));
+  let evals = n;
+  const nf = Math.floor((0.9 - 0.25 * R()) * n);
+  const order = [...Array(n).keys()];
+  for (let i = n - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+  const female = Array(n).fill(false);
+  order.slice(0, nf).forEach(i => { female[i] = true; });
+  const gi0 = argmin(F);
+  let best = { x: X[gi0].slice(), f: F[gi0] };
+  const snap = o => frames.push(mk(Object.assign({
+    agents: X.map(p => p.slice()), female: female.slice(), best: best.x.slice()
+  }, o)));
+
+  snap({ phase: 'Setup', title: 'Create the spider colony', code: 0,
+    desc: `${n} spiders start at random positions in [-5.12, 5.12]. ${nf} are female and ${n - nf} are male. Gender stays fixed for the whole run.`,
+    vars: [['spiders', n], ['females', nf], ['males', n - nf], ['best error', f3(best.f)], ['evaluations used', evals]] });
+
+  for (let t = 1; t <= iters; t++) {
+    const Fmax = Math.max(...F), Fmin = Math.min(...F);
+    const I = F.map(v => (Fmax - v + 1e-12) / (Fmax - Fmin + 1e-12));   // weight: 1 = best
+    const g = argmin(F);
+    const D = X.map(a => X.map(b => dist(a, b)));
+    const sigma = median(D.flat().filter(v => v > 0));
+    const vib = (i, j) => i === j ? 0 : I[j] * Math.exp(-((D[i][j] / sigma) ** 2));
+    const males = [], fem = [];
+    female.forEach((fm, i) => (fm ? fem : males).push(i));
+    const med = median(males.map(i => I[i]));
+    const step = 0.1 * SPAN;
+
+    snap({ phase: `Iteration ${t}`, title: 'Weights and vibrations', code: 1, weights: I.slice(),
+      desc: `Fitness becomes a weight: best spider = 1, worst ≈ 0. Vibrations fade with distance (scale σ = ${f3(sigma)}), so close, strong spiders are felt most.`,
+      vars: [['global best spider g', g], ['male median weight', f3(med)], ['attenuation σ', f3(sigma)]] });
+
+    // compute every new position from the OLD positions, then reveal them one by one
+    const moves = [];
+    for (let i = 0; i < n; i++) {
+      let m;
+      if (female[i]) {
+        const stronger = [...Array(n).keys()].filter(j => I[j] > I[i]);
+        const s = stronger.length ? stronger.reduce((a, b) => D[i][b] < D[i][a] ? b : a) : g;
+        const r = R(), dv = [R() - 0.5, R() - 0.5];
+        if (r < 0.7) {
+          const a = R(), b = R(), d = R();
+          const vs = vib(i, s), vg = vib(i, g);
+          m = {
+            role: 'Female: pulled toward a stronger neighbour s and the global best g',
+            newP: [0, 1].map(k => X[i][k] + a * vs * (X[s][k] - X[i][k]) + b * vg * (X[g][k] - X[i][k]) + d * dv[k] * step),
+            links: [{ p: X[s], color: '#ff9f1c' }, { p: X[g], color: '#c0392b' }],
+            vars: [['random r (< 0.7 → attract)', f3(r)], ['s = stronger neighbour', s],
+                   ['vibration from s', f3(vs)], ['vibration from g', f3(vg)]]
+          };
+        } else {
+          const e = R();
+          m = {
+            role: 'Female: random walk (r ≥ 0.7)',
+            newP: [0, 1].map(k => X[i][k] + e * dv[k] * step), links: [],
+            vars: [['random r (≥ 0.7 → walk)', f3(r)], ['step scale', f3(e)]]
+          };
+        }
+      } else if (fem.length && I[i] > med) {
+        const c = fem.reduce((a, b) => D[i][b] < D[i][a] ? b : a);
+        const a = R(), dv = [R() - 0.5, R() - 0.5];
+        const vc = vib(i, c);
+        m = {
+          role: 'Dominant male (weight above median): moves toward the nearest female c',
+          newP: [0, 1].map(k => X[i][k] + a * vc * (X[c][k] - X[i][k]) + R() * dv[k] * step),
+          links: [{ p: X[c], color: '#2ec4b6' }],
+          vars: [['weight (above median)', f3(I[i])], ['nearest female c', c], ['vibration from c', f3(vc)]]
+        };
+      } else {
+        const w = males.map(j => I[j]), sw = w.reduce((x, y) => x + y, 0) + 1e-12;
+        const centre = [0, 1].map(k => males.reduce((s, j, q) => s + w[q] * X[j][k], 0) / sw);
+        const a = R(), dv = [R() - 0.5, R() - 0.5];
+        m = {
+          role: 'Non-dominant male: drifts toward the weighted centre of the males',
+          newP: [0, 1].map(k => X[i][k] + a * (centre[k] - X[i][k]) + R() * dv[k] * step),
+          links: [{ p: centre, color: '#2ec4b6' }],
+          vars: [['weight', f3(I[i])], ['male centre', `(${f3(centre[0])}, ${f3(centre[1])})`]]
+        };
+      }
+      m.newP = m.newP.map(clip);
+      moves.push(m);
+    }
+
+    for (let i = 0; i < n; i++) {
+      const m = moves[i];
+      const cur = X.map((p, j) => j < i ? moves[j].newP.slice() : p.slice());
+      snap({
+        phase: `Iteration ${t} · move ${i + 1} of ${n}`,
+        title: `Spider ${i + 1} (${female[i] ? 'female' : 'male'}) moves`, code: 2,
+        agents: cur, ghost: X.map(p => p.slice()), hl: i,
+        arrows: [{ from: X[i], to: m.newP, color: '#222' },
+                 ...m.links.map(l => ({ from: X[i], to: l.p, color: l.color, dash: true }))],
+        desc: `${m.role}. Dashed rings are old positions; the solid arrow is this spider's move; dashed arrows show what pulls it.`,
+        vars: [['spider', i + 1], ['gender', female[i] ? 'female' : 'male'], ...m.vars]
+      });
+    }
+
+    X = moves.map(m => m.newP);
+    F = X.map(p => fRas(p[0], p[1]));
+    evals += n;
+    snap({ phase: `Iteration ${t}`, title: 'Evaluate all new positions', code: 3,
+      desc: 'Every spider is scored with the Rastrigin function (lower = better). These scores set the weights for the next iteration.',
+      vars: [['evaluations used', evals], ['best error now', f3(Math.min(...F))]] });
+
+    // mating
+    const Fmax2 = Math.max(...F), Fmin2 = Math.min(...F);
+    const Ifit = F.map(v => (Fmax2 - v + 1e-12) / (Fmax2 - Fmin2 + 1e-12));
+    const mlist = [...Array(n).keys()].filter(j => !female[j]);
+    const flist = [...Array(n).keys()].filter(j => female[j]);
+    const medM = median(mlist.map(j => Ifit[j]));
+    const rad = SPAN / 2;
+    for (const m of mlist.filter(j => Ifit[j] > medM)) {
+      const near = flist.filter(j => dist(X[j], X[m]) < rad);
+      if (!near.length) continue;
+      const idx = [m, ...near];
+      const sw = idx.reduce((s, j) => s + Ifit[j], 0) + 1e-12;
+      const child = [0, 1].map(k => clip(idx.reduce((s, j) => s + Ifit[j] * X[j][k], 0) / sw));
+      const fc = fRas(child[0], child[1]);
+      evals++;
+      const worst = argmax(F);
+      const acc = fc < F[worst];
+      snap({
+        phase: `Iteration ${t} · mating`, title: `Dominant male ${m} mates with nearby females`, code: 4,
+        cand: child, hl: m,
+        arrows: near.map(j => ({ from: X[j], to: child, color: '#ff9f1c', dash: true })),
+        desc: `Male ${m} and the ${near.length} female(s) within radius r = ${f3(rad)} are merged by a fitness-weighted average. The offspring (error ${f3(fc)}) ${acc ? `beats the worst spider (#${worst}), so it replaces it.` : `does not beat the worst spider (#${worst}), so it is discarded.`}`,
+        vars: [['male', m], ['females in range', near.length], ['offspring error', f3(fc)],
+               ['worst spider', worst], ['accepted', acc ? 'yes' : 'no']]
+      });
+      if (acc) { X[worst] = child; F[worst] = fc; }
+    }
+
+    const gi2 = argmin(F);
+    if (F[gi2] < best.f) best = { x: X[gi2].slice(), f: F[gi2] };
+    snap({ phase: `Iteration ${t} done`, title: `End of iteration ${t}`, code: 5,
+      desc: `Global best error = ${f3(best.f)} after ${evals} evaluations. The next iteration recomputes weights from these positions.`,
+      vars: [['global best error', best.f.toFixed(4)], ['evaluations used', evals]] });
+  }
+  return frames;
+}
+
+// ---------- Harmony Search: one frame per visible action ----------
+function buildHS(seed, iters) {
+  const R = rng(seed), hms = 30, HMCR = 0.9, PAR = 0.3, bw = 0.01 * SPAN, frames = [];
+  let HM = Array.from({ length: hms }, () => [-WORLD + R() * SPAN, -WORLD + R() * SPAN]);
+  let HF = HM.map(p => fRas(p[0], p[1]));
+  let evals = hms;
+  const gi0 = argmin(HF);
+  let best = { x: HM[gi0].slice(), f: HF[gi0] };
+  const snap = o => frames.push(mk(Object.assign({
+    agents: HM.map(p => p.slice()), best: best.x.slice()
+  }, o)));
+
+  snap({ phase: 'Setup', title: 'Create the harmony memory', code: 0,
+    desc: `${hms} random harmonies (candidate solutions) fill the memory. Each harmony is a point (x1, x2) in the search space.`,
+    vars: [['harmony memory size (HMS)', hms], ['HMCR', HMCR], ['PAR', PAR],
+           ['bandwidth bw (1% of range)', f3(bw)], ['best error', f3(best.f)]] });
+
+  for (let t = 1; t <= iters; t++) {
+    const cand = [], dec = [];
+    for (let j = 0; j < 2; j++) {
+      const rHM = R();
+      if (rHM < HMCR) {
+        const src = Math.floor(R() * hms);
+        const rPAR = R();
+        const pitched = rPAR < PAR;
+        const adj = pitched ? (2 * R() - 1) * bw : 0;
+        const val = clip(HM[src][j] + adj);
+        cand.push(val);
+        dec.push({ j, rule: 'memory', src, rHM, rPAR, pitched, adj, val, code: 2 });
+      } else {
+        const val = -WORLD + R() * SPAN;
+        cand.push(val);
+        dec.push({ j, rule: 'random', rHM, val, code: 3 });
+      }
+    }
+
+    for (const d of dec) {
+      const desc = d.rule === 'memory'
+        ? `rand = ${f3(d.rHM)} < HMCR (0.9): copy x${d.j + 1} from harmony #${d.src + 1}. ` +
+          (d.pitched
+            ? `Then rand = ${f3(d.rPAR)} < PAR (0.3): pitch-adjust by ${d.adj >= 0 ? '+' : ''}${f3(d.adj)} (bw = ${f3(bw)}).`
+            : `Then rand = ${f3(d.rPAR)} ≥ PAR (0.3): no pitch adjustment.`)
+        : `rand = ${f3(d.rHM)} ≥ HMCR (0.9): draw x${d.j + 1} uniformly from the whole range (exploration).`;
+      snap({
+        phase: `Harmony ${t} · dimension ${d.j + 1} of 2`, title: `Choose value for x${d.j + 1}`, code: d.code,
+        desc,
+        vars: [['dimension', `x${d.j + 1}`], ['rule used', d.rule === 'memory' ? (d.pitched ? 'memory + pitch' : 'memory') : 'random'],
+               ['value chosen', f3(d.val)]]
+      });
+    }
+
+    snap({ phase: `Harmony ${t} · candidate`, title: 'Candidate harmony is complete', code: 4,
+      cand: cand.slice(),
+      desc: `New harmony = (${f3(cand[0])}, ${f3(cand[1])}). Its error is computed next.`,
+      vars: [['candidate x1', f3(cand[0])], ['candidate x2', f3(cand[1])]] });
+
+    const fn = fRas(cand[0], cand[1]);
+    evals++;
+    const w = argmax(HF);
+    const worstF = HF[w];
+    const acc = fn < worstF;
+    if (acc) { HM[w] = cand.slice(); HF[w] = fn; }
+    if (fn < best.f) best = { x: cand.slice(), f: fn };
+    snap({ phase: `Harmony ${t} · update`, title: acc ? 'Replace the worst harmony' : 'Discard the candidate', code: 5,
+      cand: acc ? null : cand.slice(), hl: w,
+      desc: acc
+        ? `Candidate error ${f3(fn)} is better than the worst memory entry (#${w + 1}, error ${f3(worstF)}), so it replaces it.`
+        : `Candidate error ${f3(fn)} is not better than the worst memory entry (#${w + 1}, error ${f3(worstF)}), so it is discarded.`,
+      vars: [['candidate error', f3(fn)], ['worst entry', `#${w + 1}`], ['accepted', acc ? 'yes' : 'no'],
+             ['best error', best.f.toFixed(4)], ['evaluations used', evals]] });
+  }
+  return frames;
+}
+/*END ENGINE*/
+
+// ================================ UI =========================================
+const SSO_CODE = [
+  "1  Create N spiders at random; assign genders",
+  "2  Weights from fitness; vibrations between spiders",
+  "3  For each spider: move (female or male rule)",
+  "4  Evaluate all new positions",
+  "5  Mating: dominant males + nearby females",
+  "6  Update the global best"];
+const HS_CODE = [
+  "1  Initialise harmony memory (HMS harmonies)",
+  "2  For each dimension j of the new harmony:",
+  "3      if rand < HMCR: copy x_j from memory (+ pitch if rand < PAR)",
+  "4      else: x_j = random value in the range",
+  "5  Evaluate the candidate harmony",
+  "6  If better than the worst in memory: replace it"];
+
+const $ = id => document.getElementById(id);
+const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const cv = $('cv'), ctx = cv.getContext('2d');
+const px = x => (x + WORLD) / SPAN * NW;
+const py = y => (WORLD - y) / SPAN * NW;
+
+const CMAP = [[68, 1, 84], [59, 82, 139], [33, 145, 140], [94, 201, 98], [253, 231, 37]];
+function cmap(t) {
+  t = Math.max(0, Math.min(1, t)) * (CMAP.length - 1);
+  const i = Math.min(Math.floor(t), CMAP.length - 2), u = t - i;
+  return CMAP[i].map((c, k) => Math.round(c + (CMAP[i + 1][k] - c) * u));
+}
+const bg = document.createElement('canvas');
+bg.width = bg.height = NW;
+(function () {
+  const c = bg.getContext('2d'), img = c.createImageData(NW, NW);
+  for (let y = 0; y < NW; y++) for (let x = 0; x < NW; x++) {
+    const v = fRas(-WORLD + x / NW * SPAN, WORLD - y / NW * SPAN);
+    const col = cmap(Math.sqrt(Math.max(v, 0) / 80));
+    const k = (y * NW + x) * 4;
+    img.data[k] = col[0]; img.data[k + 1] = col[1]; img.data[k + 2] = col[2]; img.data[k + 3] = 255;
+  }
+  c.putImageData(img, 0, 0);
+})();
+
+function arrow(a, b, color, dash) {
+  const x1 = px(a[0]), y1 = py(a[1]), x2 = px(b[0]), y2 = py(b[1]);
+  ctx.save();
+  ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 1.6;
+  ctx.setLineDash(dash ? [5, 4] : []);
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+  ctx.setLineDash([]);
+  const len = Math.hypot(x2 - x1, y2 - y1);
+  if (len > 4) {
+    const ang = Math.atan2(y2 - y1, x2 - x1), L = 8;
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - L * Math.cos(ang - 0.4), y2 - L * Math.sin(ang - 0.4));
+    ctx.lineTo(x2 - L * Math.cos(ang + 0.4), y2 - L * Math.sin(ang + 0.4));
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function star(x, y, R, r) {
+  ctx.beginPath();
+  for (let k = 0; k < 10; k++) {
+    const rad = k % 2 === 0 ? R : r, a = -Math.PI / 2 + k * Math.PI / 5;
+    ctx.lineTo(x + rad * Math.cos(a), y + rad * Math.sin(a));
+  }
+  ctx.closePath();
+}
+
+function render(fr) {
+  ctx.clearRect(0, 0, NW, NW);
+  ctx.drawImage(bg, 0, 0);
+  if (fr.ghost) fr.ghost.forEach(p => {
+    ctx.beginPath(); ctx.arc(px(p[0]), py(p[1]), 7, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = 1;
+    ctx.setLineDash([2, 3]); ctx.stroke(); ctx.setLineDash([]);
+  });
+  fr.arrows.forEach(a => arrow(a.from, a.to, a.color, a.dash));
+  fr.agents.forEach((p, i) => {
+    const x = px(p[0]), y = py(p[1]);
+    const isMale = !!fr.female && !fr.female[i];
+    const r = fr.weights ? 3 + 5 * fr.weights[i] : 5.5;
+    ctx.fillStyle = isMale ? '#2ec4b6' : '#ff9f1c';
+    ctx.strokeStyle = '#111'; ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (isMale) ctx.rect(x - r, y - r, 2 * r, 2 * r); else ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    if (fr.hl === i) {
+      ctx.beginPath(); ctx.arc(x, y, r + 4, 0, Math.PI * 2);
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5; ctx.stroke();
+      ctx.strokeStyle = '#e4572e'; ctx.lineWidth = 1.5; ctx.stroke();
+    }
+  });
+  if (fr.cand) {
+    const x = px(fr.cand[0]), y = py(fr.cand[1]);
+    ctx.beginPath(); ctx.arc(x, y, 10, 0, Math.PI * 2);
+    ctx.strokeStyle = '#111'; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2; ctx.stroke();
+  }
+  if (fr.best) {
+    const x = px(fr.best[0]), y = py(fr.best[1]);
+    star(x, y, 12, 5);
+    ctx.fillStyle = '#e11d48'; ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
+  }
+}
+
+let algo = 'SSO', seed = 2026, frames = [], idx = 0, timer = null;
+
+function show() {
+  const fr = frames[idx];
+  render(fr);
+  $('phase').textContent = fr.phase;
+  $('title').textContent = fr.title;
+  $('desc').textContent = fr.desc;
+  const lines = algo === 'SSO' ? SSO_CODE : HS_CODE;
+  $('code').innerHTML = lines.map((l, i) => `<span class="ln${i === fr.code ? ' hl' : ''}">${esc(l)}</span>`).join('');
+  $('vars').innerHTML = fr.vars.map(([k, v]) =>
+    `<tr><th>${esc(String(k))}</th><td class="mono">${esc(String(v))}</td></tr>`).join('');
+  $('progress').value = idx;
+  $('counter').textContent = `Step ${idx + 1} of ${frames.length}`;
+}
+
+function stop() {
+  if (timer) clearInterval(timer);
+  timer = null;
+  $('play').textContent = '▶ Play';
+}
+
+function go(i) {
+  idx = Math.max(0, Math.min(frames.length - 1, i));
+  show();
+  if (idx === frames.length - 1) stop();
+}
+
+// speed slider 1 (slowest, 2.5 s per step) .. 10 (fastest, 0.1 s per step), log-scaled
+function stepDelay() {
+  const s = +$('speed').value;
+  return Math.round(2500 * Math.pow(0.1 / 2.5, (s - 1) / 9));
+}
+function showSpeed() {
+  const ms = stepDelay();
+  $('speedval').textContent = ms >= 1000 ? `${(ms / 1000).toFixed(1)} s/step` : `${ms} ms/step`;
+}
+
+function play() {
+  $('play').textContent = '❚❚ Pause';
+  timer = setInterval(() => {
+    if (idx >= frames.length - 1) { stop(); return; }
+    go(idx + 1);
+  }, stepDelay());
+}
+
+// changing the slider while playing restarts the timer at the new speed
+$('speed').oninput = () => {
+  showSpeed();
+  if (timer) { clearInterval(timer); play(); }
+};
+
+function build() {
+  frames = algo === 'SSO' ? buildSSO(seed, 6) : buildHS(seed, 40);
+  idx = 0;
+  $('progress').max = frames.length - 1;
+  $('seedlabel').textContent = `seed ${seed}`;
+  show();
+}
+
+function setAlgo(a) {
+  algo = a;
+  stop();
+  $('tab-sso').classList.toggle('on', a === 'SSO');
+  $('tab-hs').classList.toggle('on', a === 'HS');
+  build();
+}
+
+$('tab-sso').onclick = () => setAlgo('SSO');
+$('tab-hs').onclick = () => setAlgo('HS');
+$('next').onclick = () => go(idx + 1);
+$('prev').onclick = () => go(idx - 1);
+$('first').onclick = () => go(0);
+$('last').onclick = () => go(frames.length - 1);
+$('progress').oninput = e => { stop(); go(+e.target.value); };
+$('play').onclick = () => (timer ? stop() : play());
+$('newseed').onclick = () => { seed = 1 + Math.floor(Math.random() * 99999); stop(); build(); };
+document.addEventListener('keydown', e => {
+  if (e.key === 'ArrowRight') go(idx + 1);
+  else if (e.key === 'ArrowLeft') go(idx - 1);
+  else if (e.key === ' ') { e.preventDefault(); $('play').click(); }
+});
+
+showSpeed();
+build();
+</script>
+</body>
+</html>
